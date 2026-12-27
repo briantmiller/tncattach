@@ -11,6 +11,7 @@
 #include "KISS.h"
 #include "TCP.h"
 #include "TAP.h"
+#include "LoRaKISS.h"
 
 #define BAUDRATE_DEFAULT 0
 #define SERIAL_BUFFER_SIZE 512
@@ -19,10 +20,10 @@
 #define TNC_FD_INDEX 1
 #define N_FDS 2
 
-struct pollfd fds[N_FDS];
+struct pollfd fds[N_FDS + LK_CTL_MAX_FDS];  // + control socket (LoRaKISS)
 
 int attached_tnc;
-int attached_if;
+int attached_if = -1;  // -1 until the interface exists (LoRaKISS opens the radio first)
 
 char if_name[IFNAMSIZ];
 
@@ -56,6 +57,7 @@ time_t last_id = 0;
 bool tx_since_last_id = false;
 
 void cleanup(void) {
+    lk_ctl_close();
     if (kiss_over_tcp) {
         close_tcp(attached_tnc);
     } else {
@@ -153,9 +155,12 @@ void read_loop(void) {
         exit(1);
     }
 
-    int poll_timeout = 1000;
+    int poll_timeout = lk_enabled ? lk_poll_timeout() : 1000;
     while (should_continue) {
-        int poll_result = poll(fds, 2, poll_timeout);
+        const int n_ctl = lk_enabled ? lk_ctl_fill(fds + N_FDS, LK_CTL_MAX_FDS) : 0;
+        int poll_result = poll(fds, N_FDS + n_ctl, poll_timeout);
+        if (n_ctl && poll_result > 0) lk_ctl_service(fds + N_FDS, n_ctl);
+        if (lk_enabled && poll_result != -1) lk_pump();  // pace and run the watchdog
         if (poll_result != -1) {
             if (poll_result == 0) {
                 // No resources are ready for reading,
@@ -217,7 +222,13 @@ void read_loop(void) {
                                 int if_len = read(attached_if, if_buffer, sizeof(if_buffer));
                                 if (if_len > 0) {
                                     if (if_len >= min_frame_size) {
-                                        if (!noipv6 || (noipv6 && !is_ipv6(if_buffer))) {
+                                        if (lk_enabled && (!noipv6 || !is_ipv6(if_buffer))) {
+                                            // Queued in tncattach; lk_pump() writes it when the radio has room.
+                                            lk_enqueue(if_buffer, if_len);
+                                            lk_pump();
+                                            tx_since_last_id = true;
+                                            if (should_id()) transmit_id();
+                                        } else if (!noipv6 || (noipv6 && !is_ipv6(if_buffer))) {
 
                                             int tnc_written = kiss_write_frame(attached_tnc, if_buffer, if_len);
                                             if (verbose && !daemonize) printf("Got %d bytes from interface, wrote %d bytes (KISS-framed and escaped) to TNC\r\n", if_len, tnc_written);
@@ -243,6 +254,7 @@ void read_loop(void) {
                                     for (int i = 0; i < tnc_len; i++) {
                                         kiss_serial_read(serial_buffer[i]);
                                     }
+                                    if (lk_enabled) lk_pump();  // a flow report may have opened the window
                                 } else {
                                     if (daemonize) {
                                         syslog(LOG_ERR, "Could not read from TNC, exiting now");
@@ -285,6 +297,28 @@ static struct argp_option options[] = {
     { "id", 's', "CALLSIGN", 0, "Station identification data", 12},
     { "daemon", 'd', 0, 0, "Run tncattach as a daemon", 13},
     { "verbose", 'v', 0, 0, "Enable verbose output", 14},
+    { "lorakiss", 'L', 0, 0, "LoRaKISS radio: queue in tncattach and pace writes with the radio's flow reports", 15},
+    { "window", 'w', "PACKETS", 0, "With --lorakiss: packets allowed in the radio at once (1-4, default 2)", 16},
+    { "codel-target", 2, "MS", 0, "With --lorakiss: CoDel queue-delay target, 0 = from the radio's airtime (default)", 17},
+    { "queue-bytes", 3, "BYTES", 0, "With --lorakiss: tncattach queue limit (default 65536)", 18},
+    { "adapt-sf", 4, 0, 0, "With --lorakiss: choose the spreading factor automatically (both radios need it)", 19},
+    { "sf-margin", 5, "DB", 0, "With --adapt-sf: SNR margin above an SF's decoding limit (default 8)", 20},
+    { "adapt-period", 6, "SECONDS", 0, "With --adapt-sf: time between SF12 discovery windows (default 30)", 21},
+    { "sf-min", 7, "SF", 0, "With --adapt-sf: fastest spreading factor to use, 5-12 (default 5)", 22},
+    { "power", 8, "DBM", 0, "With --lorakiss: set the radio's transmit power", 23},
+    { "freq", 9, "MHZ", 0, "With --lorakiss: set the radio's frequency", 24},
+    { "bw", 10, "KHZ", 0, "With --lorakiss: set the radio's bandwidth (125, 250, 500)", 25},
+    { "cr", 11, "5-8", 0, "With --lorakiss: set the coding rate (5 = 4/5 ... 8 = 4/8)", 26},
+    { "sync", 12, "WORD", 0, "With --lorakiss: set the LoRa sync word (e.g. 0x12)", 27},
+    { "preamble", 13, "SYMBOLS", 0, "With --lorakiss: set the preamble length", 28},
+    { "sf", 14, "SF", 0, "With --lorakiss: set the radio's spreading factor (with --adapt-sf: the SF it starts on after a reboot)", 29},
+    { "node-id", 15, "ID", 0, "With --lorakiss: set the radio's node id (0 = from its MAC)", 30},
+    { "net-id", 16, "ID", 0, "With --lorakiss: set the network id for adaptive SF", 31},
+    { "save-settings", 17, 0, 0, "With --lorakiss: save the radio settings to its flash", 32},
+    { "mac", 18, "MAC", 0, "Interface MAC: aa:bb:cc:dd:ee:ff; radio (from the radio's factory chip id, so it moves with the radio; needs --lorakiss); auto (02:4c:4b:00 + last two octets of --ipv4)", 33},
+    { "neigh", 19, "IP=MAC", 0, "Static neighbour (repeatable, up to 16): one-way links cannot run ARP", 34},
+    { "adapt-period-max", 21, "SECONDS", 0, "With --adapt-sf: let a stable network stretch the discovery period up to this (default off)", 37},
+    { "ctl", 20, "PATH", 0, "With --lorakiss: control socket (default /run/tncattach-IFACE.sock; none = off)", 35},
     { 0 }
 };
 
@@ -312,6 +346,15 @@ struct arguments {
     bool kiss_over_tcp;
     bool set_tcp_host;
     bool set_tcp_port;
+    bool lorakiss;
+    int lk_window;
+    int lk_codel_target;
+    int lk_queue_bytes;
+    bool adapt;
+    bool radio_setting;  // any of the radio settings below was given
+    int adapt_period;
+    float sf_margin;
+    int sf_min;
 };
 
 static error_t parse_opt(int key, char *arg, struct argp_state *state) {
@@ -369,6 +412,7 @@ static error_t parse_opt(int key, char *arg, struct argp_state *state) {
                 ipv4_addr = (char*)malloc(pos+1);
                 int mask = atoi(net+1);
                 strncpy(ipv4_addr, arg, pos);
+                ipv4_addr[pos] = 0;  // strncpy does not terminate it (upstream bug)
                 switch (mask) {
                     case 0:
                         netmask = "0.0.0.0";
@@ -574,6 +618,88 @@ static error_t parse_opt(int key, char *arg, struct argp_state *state) {
             arguments->noup = true;
             break;
 
+        case 'L':
+            arguments->lorakiss = true;
+            break;
+
+        case 'w':
+            arguments->lk_window = atoi(arg);
+            if (arguments->lk_window < 1 || arguments->lk_window > 4) {
+                printf("Error: --window must be 1 to 4 (the radio queues 4 packets)\r\n");
+                exit(1);
+            }
+            break;
+
+        case 2:
+            arguments->lk_codel_target = atoi(arg);
+            if (arguments->lk_codel_target < 0) {
+                printf("Error: --codel-target must be 0 (automatic) or more milliseconds\r\n");
+                exit(1);
+            }
+            break;
+
+        case 4:
+            arguments->adapt = true;
+            break;
+
+        case 5:
+            arguments->sf_margin = atof(arg);
+            if (arguments->sf_margin < 0 || arguments->sf_margin > 30) {
+                printf("Error: --sf-margin must be 0 to 30 dB\r\n");
+                exit(1);
+            }
+            break;
+
+        case 6:
+            arguments->adapt_period = atoi(arg);
+            if (arguments->adapt_period < 10 || arguments->adapt_period > 255) {
+                printf("Error: --adapt-period must be 10 to 255 seconds\r\n");
+                exit(1);
+            }
+            break;
+
+        case 8:  arguments->radio_setting = true; lk_set_power = atoi(arg); break;
+        case 9:  arguments->radio_setting = true; lk_set_freq_mhz = atof(arg); break;
+        case 10: arguments->radio_setting = true; lk_set_bw_khz = atoi(arg); break;
+        case 11: arguments->radio_setting = true; lk_set_cr = atoi(arg); break;
+        case 12: arguments->radio_setting = true; lk_set_sync = (int)strtol(arg, NULL, 0); break;
+        case 13: arguments->radio_setting = true; lk_set_preamble = atoi(arg); break;
+        case 14: arguments->radio_setting = true; lk_set_sf = atoi(arg); break;
+        case 15: arguments->radio_setting = true; lk_set_node_id = strtol(arg, NULL, 0); break;
+        case 16: arguments->radio_setting = true; lk_set_net_id = strtol(arg, NULL, 0); break;
+        case 17: arguments->radio_setting = true; lk_set_save = true; break;
+        case 18: lk_mac = arg; break;  // aa:bb:..., auto or radio
+        case 19:
+            if (!lk_add_neigh(arg)) {
+                printf("Error: --neigh must be IPV4=aa:bb:cc:dd:ee:ff (up to 16)\r\n");
+                exit(1);
+            }
+            break;
+        case 20: lk_ctl_path = arg; break;
+        case 21:
+            lk_adapt_period_max = atoi(arg);
+            if (lk_adapt_period_max < 10 || lk_adapt_period_max > 255) {
+                printf("Error: --adapt-period-max must be 10 to 255 seconds\r\n");
+                exit(1);
+            }
+            break;
+
+        case 7:
+            arguments->sf_min = atoi(arg);
+            if (arguments->sf_min < 5 || arguments->sf_min > 12) {
+                printf("Error: --sf-min must be 5 to 12\r\n");
+                exit(1);
+            }
+            break;
+
+        case 3:
+            arguments->lk_queue_bytes = atoi(arg);
+            if (arguments->lk_queue_bytes < 2 * MTU_MAX) {
+                printf("Error: --queue-bytes must be at least %d\r\n", 2 * MTU_MAX);
+                exit(1);
+            }
+            break;
+
         case ARGP_KEY_ARG:
             // Check if there's now too many text arguments
             if (state->arg_num >= N_ARGS) argp_usage(state);
@@ -631,6 +757,7 @@ static struct argp argp = {options, parse_opt, args_doc, doc};
 int main(int argc, char **argv) {
     struct arguments arguments;
     signal(SIGINT, signal_handler);
+    signal(SIGTERM, signal_handler);  // remove the control socket on kill or systemd stop
 
     arguments.baudrate = BAUDRATE_DEFAULT;
     arguments.mtu = MTU_DEFAULT;
@@ -647,6 +774,15 @@ int main(int argc, char **argv) {
     arguments.id_interval = -1;
     arguments.valid_id = false;
     arguments.kiss_over_tcp = false;
+    arguments.lorakiss = false;
+    arguments.lk_window = lk_window;
+    arguments.lk_codel_target = lk_codel_target_ms;
+    arguments.lk_queue_bytes = lk_queue_bytes;
+    arguments.adapt = false;
+    arguments.radio_setting = false;
+    arguments.adapt_period = lk_adapt_period;
+    arguments.sf_margin = lk_sf_margin;
+    arguments.sf_min = lk_sf_min;
 
     argp_parse(&argp, argc, argv, 0, 0, &arguments);
 
@@ -671,6 +807,22 @@ int main(int argc, char **argv) {
     if (arguments.set_ipv6) set_ipv6 = true;
     if (arguments.noup) noup = true;
     mtu = arguments.mtu;
+    lk_enabled = arguments.lorakiss;
+    lk_window = arguments.lk_window;
+    lk_codel_target_ms = arguments.lk_codel_target;
+    lk_queue_bytes = arguments.lk_queue_bytes;
+    lk_adapt = arguments.adapt;
+    lk_adapt_period = arguments.adapt_period;
+    lk_sf_margin = arguments.sf_margin;
+    lk_sf_min = arguments.sf_min;
+    if (lk_adapt && !lk_enabled) {
+        printf("Error: --adapt-sf needs --lorakiss\r\n");
+        exit(1);
+    }
+    if ((arguments.radio_setting || lk_ctl_path) && !lk_enabled) {
+        printf("Error: radio settings and --ctl need --lorakiss\r\n");
+        exit(1);
+    }
 
     if (arguments.id_interval >= 0) {
         if (!arguments.valid_id) {
@@ -679,7 +831,7 @@ int main(int argc, char **argv) {
             exit(1);
         } else {
             id_interval = arguments.id_interval;
-            id = malloc(strlen(arguments.id));
+            id = malloc(strlen(arguments.id) + 1);  // room for the terminator (upstream bug)
             strcpy(id, arguments.id);
         }
     } else if (arguments.valid_id && arguments.id_interval == -1) {
@@ -688,7 +840,9 @@ int main(int argc, char **argv) {
         exit(1);
     }
 
-    attached_if = open_tap();
+    // With --lorakiss the radio is opened first, so its settings and chip id
+    // (for --mac radio) are known before the interface is created.
+    if (!lk_enabled) attached_if = open_tap();
 
     if (!arguments.kiss_over_tcp) {
         attached_tnc = open_port(arguments.args[0]);
@@ -700,7 +854,31 @@ int main(int argc, char **argv) {
         attached_tnc = open_tcp(tcp_host, tcp_port);
     }
 
+    if (lk_enabled) {
+        if (!lk_start(attached_tnc, 5000)) {
+            printf("Error: no flow report from the LoRaKISS radio within 5 s. Check the baud rate\r\n"
+                   "matches the firmware, the firmware has flow reports (HW_FLOW), and nothing\r\n"
+                   "else has the port open.\r\n");
+            cleanup();
+            exit(1);
+        }
+        printf("LoRaKISS radio answered; pacing with a window of %d packets\r\n", lk_window);
+        if (!lk_apply_settings()) {
+            cleanup();
+            exit(1);
+        }
+        attached_if = open_tap();
+        if (lk_adapt) {
+            printf("Adaptive SF on: SF12 discovery window every %d s, margin %.1f dB, fastest SF%d\r\n",
+                   lk_adapt_period, lk_sf_margin, lk_sf_min);
+        }
+    }
+
     printf("TNC interface configured as %s\r\n", if_name);
+    if (lk_enabled && !lk_ctl_open(if_name)) {
+        cleanup();
+        exit(1);
+    }
 
     fds[IF_FD_INDEX].fd = attached_if;
     fds[IF_FD_INDEX].events = POLLIN;

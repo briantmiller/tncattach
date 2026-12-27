@@ -1,4 +1,5 @@
 #include "TAP.h"
+#include "LoRaKISS.h"
 
 char tap_name[IFNAMSIZ];
 
@@ -180,6 +181,13 @@ int open_tap(void) {
                         }
                     }
 
+                    // MAC and multicast, while the interface is still down
+                    if (!lk_tap_before_up(inet, ifr.ifr_name, set_ipv4 ? ipv4_addr : NULL)) {
+                        close(inet);
+                        cleanup();
+                        exit(1);
+                    }
+
                     // Bring up if requested
                     if (!noup) {
                         if (ioctl(inet, SIOCGIFFLAGS, &ifr) < 0) {
@@ -239,6 +247,12 @@ int open_tap(void) {
                                             }
                                         }
                                     }
+                                }
+
+                                if (!lk_tap_after_up(inet, ifr.ifr_name)) {
+                                    close(inet);
+                                    cleanup();
+                                    exit(1);
                                 }
 
                                 if(set_ipv6 || set_linklocal)

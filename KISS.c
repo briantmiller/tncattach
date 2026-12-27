@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include "KISS.h"
 #include "Serial.h"
+#include "LoRaKISS.h"
 
 int frame_len;
 bool IN_FRAME;
@@ -19,6 +20,7 @@ extern int device_type;
 extern void cleanup(void);
 
 void kiss_frame_received(int frame_len) {
+    if (attached_if < 0) return;  // before the interface exists (LoRaKISS start-up)
     if ( (device_type == IF_TUN && frame_len >= TUN_MIN_FRAME_SIZE) || (device_type == IF_TAP && frame_len >= ETHERNET_MIN_FRAME_SIZE) )  {
         int written = write(attached_if, frame_buffer, frame_len);
         if (written == -1) {
@@ -36,6 +38,12 @@ void kiss_serial_read(uint8_t sbyte) {
     if (IN_FRAME && sbyte == FEND && kiss_command == CMD_DATA) {
         IN_FRAME = false;
         kiss_frame_received(frame_len);
+    } else if (IN_FRAME && sbyte == FEND && kiss_command == CMD_SETHARDWARE) {
+        // LoRaKISS flow reports; dropped unless --lorakiss is on.
+        if (lk_enabled) lk_hw_frame(frame_buffer, frame_len);
+        IN_FRAME = true;  // this FEND may also open the next frame
+        kiss_command = CMD_UNKNOWN;
+        frame_len = 0;
     } else if (sbyte == FEND) {
         IN_FRAME = true;
         kiss_command = CMD_UNKNOWN;
@@ -45,7 +53,7 @@ void kiss_serial_read(uint8_t sbyte) {
         if (frame_len == 0 && kiss_command == CMD_UNKNOWN) {
             // Strip of port nibble
             kiss_command = sbyte & 0x0F;
-        } else if (kiss_command == CMD_DATA) {
+        } else if (kiss_command == CMD_DATA || kiss_command == CMD_SETHARDWARE) {
             if (sbyte == FESC) {
                 ESCAPE = true;
             } else {

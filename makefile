@@ -6,6 +6,7 @@ INSTALL ?= install
 CC ?= gcc
 CFLAGS ?= -Wall -std=gnu11 -static-libgcc
 LDFLAGS ?= 
+LDLIBS ?= -lm
 PREFIX ?= /usr/local
 
 all: tncattach
@@ -18,7 +19,7 @@ clean:
 tncattach:
 	@echo "Making tncattach..."
 	@echo "Compiling with: $(CC)"
-	$(CC) $(CFLAGS) $(LDFLAGS) tncattach.c Serial.c TCP.c KISS.c TAP.c -o tncattach
+	$(CC) $(CFLAGS) $(LDFLAGS) tncattach.c Serial.c TCP.c KISS.c TAP.c LoRaKISS.c LoRaKISSCtl.c SFPolicy.c -o tncattach $(LDLIBS)
 
 install:
 	@echo "Installing tncattach..."
