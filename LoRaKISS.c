@@ -25,6 +25,10 @@ int lk_queue_bytes = 65536;
 bool lk_adapt = false;
 int lk_adapt_period = 30;
 int lk_adapt_period_max = 0;
+float lk_sf_hysteresis = 2;
+int lk_sf_hold = 4;
+const char* lk_adapt_log = NULL;
+static FILE* adapt_log_f;
 float lk_sf_margin = 8;
 int lk_sf_min = 5;
 
@@ -238,6 +242,7 @@ static sfp_t sfp;
 static sfp_status_t last_adapt;   // the radio's last status report
 static bool have_adapt;
 static bool adapt_requested;
+static bool adapt_off_sent;
 static uint64_t last_adapt_req_ms, last_status_ms;
 
 static void request_adapt(void) {
@@ -258,6 +263,33 @@ static void adapt_status(const uint8_t* p, int len) {
     last_adapt = s;
     have_adapt = true;
     uint8_t target = sfp_decide(&sfp, &s, last_status_ms);
+    if (adapt_log_f) {
+        // One line per report: what the radio measured and what the policy
+        // made of it (the bench and the campaign report read this).
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        fprintf(adapt_log_f, "%lld %s %u %u %u %u %s%s%s%s%s %u %d",
+                (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, s.leader ? "L" : "F",
+                s.data_sf, s.next_sf, s.min_sf, s.period_s, s.fallback ? "f" : "",
+                s.mismatch ? "m" : "", s.foreign ? "o" : "", s.in_window ? "w" : "",
+                (s.fallback || s.mismatch || s.foreign || s.in_window) ? "" : "-", s.epoch,
+                s.n_peers);
+        for (int i = 0; i < s.n_peers; i++) {
+            const sfp_peer_t* q = &s.peers[i];
+            if (q->have_tx)
+                fprintf(adapt_log_f, " [%04x %.2f %.2f %d %d %u]", q->id, q->snr_rx, q->snr_tx,
+                        q->age_s, q->data_ok, q->min_sf);
+            else
+                fprintf(adapt_log_f, " [%04x %.2f ? %d %d %u]", q->id, q->snr_rx, q->age_s,
+                        q->data_ok, q->min_sf);
+        }
+        if (s.load.have)
+            fprintf(adapt_log_f, " load %u %u %u %u %u %d %d", s.load.tx_pct, s.load.rx_pct,
+                    s.load.busy, s.load.giveups, s.load.garbled, s.load.starved, s.load.deferred);
+        else
+            fprintf(adapt_log_f, " load - - - - - - -");
+        fprintf(adapt_log_f, " | %u %s\n", target, sfp.reason);
+    }
     char msg[256];
     if (verbose && !daemonize) {
         int o = snprintf(msg, sizeof msg, "lorakiss: SF%u%s%s%s%s, epoch %u, %d peer(s)",
@@ -354,6 +386,14 @@ void lk_pump(void) {
     uint64_t now = now_ms();
     if (now - last_report_ms > REPORT_STALE_MS && now - last_request_ms > REPORT_STALE_MS) {
         request_reports();  // reports stop if the radio restarts
+    }
+    if (!lk_adapt && have_report && !adapt_off_sent) {
+        // Adaptive SF stays on in the radio until it restarts: turn it off
+        // when this tncattach runs without --adapt-sf, so the SF is the fixed
+        // one asked for.
+        uint8_t b[] = {HW_ADAPT, 0};
+        lk_send_sethw(b, sizeof b);
+        adapt_off_sent = true;
     }
     if (lk_adapt && have_report) {
         // Turn adaptive SF on at start and after a radio restart. A radio
@@ -480,6 +520,19 @@ bool lk_start(int tnc_fd, int timeout_ms) {
     start_ms = now_ms();
     sfp_init(&sfp);
     sfp.margin_db = lk_sf_margin;
+    sfp.hysteresis_db = lk_sf_hysteresis;
+    sfp.hold_periods = lk_sf_hold;
+    if (lk_adapt_log && !adapt_log_f) {
+        adapt_log_f = fopen(lk_adapt_log, "a");
+        if (adapt_log_f) {
+            setvbuf(adapt_log_f, NULL, _IOLBF, 0);
+            fprintf(adapt_log_f, "# t_ms role data_sf next_sf min_sf period_s flags epoch n_peers "
+                    "[peer snr_rx snr_tx age data_ok min_sf]... load tx%% rx%% busy giveups crc "
+                    "starved held | target reason\n");
+        } else {
+            perror("Could not open the --adapt-log file");
+        }
+    }
     sfp.min_sf = (uint8_t)lk_sf_min;
     // Keep DTR/RTS released so boards with an auto-reset circuit (T3 V1.x,
     // Heltec V3) keep running. Opening the port may already have reset the

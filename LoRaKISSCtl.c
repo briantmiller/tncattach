@@ -266,7 +266,7 @@ const char* lk_ctl_path = NULL;
 #define MAX_CLIENTS (LK_CTL_MAX_FDS - 1)
 #define CTL_FRAME_MAX 64
 #define HOST_STATUS 0xF0
-#define WAIT_MS 6000
+#define WAIT_MS 6000  // a radio at SF12 can be busy ~4 s (a control frame, then a fragment)
 
 typedef struct {
     int fd;

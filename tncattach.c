@@ -317,6 +317,9 @@ static struct argp_option options[] = {
     { "save-settings", 17, 0, 0, "With --lorakiss: save the radio settings to its flash", 32},
     { "mac", 18, "MAC", 0, "Interface MAC: aa:bb:cc:dd:ee:ff; radio (from the radio's factory chip id, so it moves with the radio; needs --lorakiss); auto (02:4c:4b:00 + last two octets of --ipv4)", 33},
     { "neigh", 19, "IP=MAC", 0, "Static neighbour (repeatable, up to 16): one-way links cannot run ARP", 34},
+    { "sf-hysteresis", 22, "DB", 0, "With --adapt-sf: extra SNR needed to move to a faster SF (default 2)", 38},
+    { "sf-hold", 23, "PERIODS", 0, "With --adapt-sf: periods without a faster SF after a failure (default 4)", 39},
+    { "adapt-log", 24, "FILE", 0, "With --adapt-sf: append one line per adaptive-SF status report and decision", 40},
     { "adapt-period-max", 21, "SECONDS", 0, "With --adapt-sf: let a stable network stretch the discovery period up to this (default off)", 37},
     { "ctl", 20, "PATH", 0, "With --lorakiss: control socket (default /run/tncattach-IFACE.sock; none = off)", 35},
     { 0 }
@@ -676,6 +679,21 @@ static error_t parse_opt(int key, char *arg, struct argp_state *state) {
             }
             break;
         case 20: lk_ctl_path = arg; break;
+        case 22:
+            lk_sf_hysteresis = atof(arg);
+            if (lk_sf_hysteresis < 0 || lk_sf_hysteresis > 20) {
+                printf("Error: --sf-hysteresis must be 0 to 20 dB\r\n");
+                exit(1);
+            }
+            break;
+        case 23:
+            lk_sf_hold = atoi(arg);
+            if (lk_sf_hold < 0 || lk_sf_hold > 100) {
+                printf("Error: --sf-hold must be 0 to 100 periods\r\n");
+                exit(1);
+            }
+            break;
+        case 24: lk_adapt_log = arg; break;
         case 21:
             lk_adapt_period_max = atoi(arg);
             if (lk_adapt_period_max < 10 || lk_adapt_period_max > 255) {

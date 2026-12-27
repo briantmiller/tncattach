@@ -46,6 +46,58 @@ Attach TNC devices as system network interfaces
   -s, --id=CALLSIGN          Station identification data
   -d, --daemon               Run tncattach as a daemon
   -v, --verbose              Enable verbose output
+  -L, --lorakiss             LoRaKISS radio: queue in tncattach and pace writes
+                             with the radio's flow reports
+  -w, --window=PACKETS       With --lorakiss: packets allowed in the radio at
+                             once (1-4, default 2)
+      --codel-target=MS      With --lorakiss: CoDel queue-delay target, 0 =
+                             from the radio's airtime (default)
+      --queue-bytes=BYTES    With --lorakiss: tncattach queue limit (default
+                             65536)
+      --adapt-sf             With --lorakiss: choose the spreading factor
+                             automatically (both radios need it)
+      --sf-margin=DB         With --adapt-sf: SNR margin above an SF's decoding
+                             limit (default 8)
+      --adapt-period=SECONDS With --adapt-sf: time between SF12 discovery
+                             windows (default 30)
+      --sf-min=SF            With --adapt-sf: fastest spreading factor to use,
+                             5-12 (default 5)
+      --power=DBM            With --lorakiss: set the radio's transmit power
+      --freq=MHZ             With --lorakiss: set the radio's frequency
+      --bw=KHZ               With --lorakiss: set the radio's bandwidth (125,
+                             250, 500)
+      --cr=5-8               With --lorakiss: set the coding rate (5 = 4/5 ...
+                             8 = 4/8)
+      --sync=WORD            With --lorakiss: set the LoRa sync word (e.g.
+                             0x12)
+      --preamble=SYMBOLS     With --lorakiss: set the preamble length
+      --sf=SF                With --lorakiss: set the radio's spreading factor
+                             (with --adapt-sf: the SF it starts on after a
+                             reboot)
+      --node-id=ID           With --lorakiss: set the radio's node id (0 = from
+                             its MAC)
+      --net-id=ID            With --lorakiss: set the network id for adaptive
+                             SF
+      --save-settings        With --lorakiss: save the radio settings to its
+                             flash
+      --mac=MAC              Interface MAC: aa:bb:cc:dd:ee:ff; radio (from the
+                             radio's factory chip id, so it moves with the
+                             radio; needs --lorakiss); auto (02:4c:4b:00 + last
+                             two octets of --ipv4)
+      --neigh=IP=MAC         Static neighbour (repeatable, up to 16): one-way
+                             links cannot run ARP
+      --ctl=PATH             With --lorakiss: control socket (default
+                             /run/tncattach-IFACE.sock; none = off)
+      --adapt-period-max=SECONDS   With --adapt-sf: let a stable network
+                             stretch the discovery period up to this (default
+                             off)
+      --sf-hysteresis=DB     With --adapt-sf: extra SNR needed to move to a
+                             faster SF (default 2)
+      --sf-hold=PERIODS      With --adapt-sf: periods without a faster SF after
+                             a failure (default 4)
+      --adapt-log=FILE       With --adapt-sf: append one line per adaptive-SF
+                             status report and decision
+
   -?, --help                 Give this help list
       --usage                Give a short usage message
   -V, --version              Print program version

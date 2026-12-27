@@ -17,6 +17,9 @@ extern int lk_queue_bytes;      // tncattach queue limit
 extern bool lk_adapt;
 extern int lk_adapt_period;     // s between SF12 discovery windows
 extern int lk_adapt_period_max; // s: a stable network may stretch the period to this (0 = off)
+extern float lk_sf_hysteresis;  // dB more SNR needed to move to a faster SF (default 2)
+extern int lk_sf_hold;          // periods without a faster SF after a failure (default 4)
+extern const char* lk_adapt_log; // file: one line per adaptive-SF status report (NULL = none)
 extern float lk_sf_margin;      // dB kept above an SF's decoding limit
 extern int lk_sf_min;           // fastest SF allowed
 
